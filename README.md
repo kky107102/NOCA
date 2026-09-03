@@ -7,12 +7,10 @@
 - `refactor/` : 리팩토링 브랜치 → 개선 완료 후 `develop`으로 merge
 
 
-## 📎 브랜치 규칙
-- 브랜치는 `feat/이슈번호-기능명` 형태의 이름을 사용한다
+## 📎 Branch 규칙
+- 브랜치는 `feat/이슈번호-기능명` 형태의 이름을 사용한다. (Ex. `feature/1-login`, `fix/2-edit-nickname`, `test/1-login`)
     
-    (Ex. `feature/1-login`, `fix/2-edit-nickname`, `test/1-login`)
-    
-- 브랜치를 사용한 개발을 완료한 후, PR까지 완료하면 해당 브랜치는 삭제한다
+- 브랜치를 사용한 개발을 완료한 후, PR까지 완료하면 해당 브랜치는 삭제한다.
 
 
 ## 📎 Commit 규칙
