@@ -34,9 +34,9 @@ WORK_CODE_TO_REPAIR_METHOD = {
     "OVERHAUL_QUARTER": "repair",
 }
 
-# repairMethod가 여러 방식에 걸쳐 있을 때의 tie-breaker 우선순위. 비용은 사례별
-# 모든 작업행을 합산하므로, 대표 라벨도 같은 사례 표본에서 가장 자주 등장한 방식을
-# 우선한다. 빈도 동률일 때만 이 순서를 쓴다(교환 > 판금 > 수리 > 도장).
+# 사례를 상호 배타적 가격 그룹으로 나눴을 때의 tie-breaker 우선순위. 한 사례에
+# 여러 작업행이 있어도 교환·판금이 있으면 해당 가격 그룹에 귀속한다. 그룹 빈도
+# 동률일 때만 이 순서를 쓴다(교환 > 판금 > 수리 > 도장).
 REPAIR_METHOD_PRIORITY = ("exchange", "sheet_metal", "repair", "coating")
 
 _GRADE_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
@@ -396,16 +396,22 @@ def _resolve_item(
     if not case_costs or len(case_costs) < config.MIN_CASE_COUNT:
         return UnresolvedPart(part_code, damage_type, "INSUFFICIENT_CASES")
 
-    totals = [cost.total for cost in case_costs]
+    # 교환+도장과 도장+수리를 같은 비용 분포로 섞으면, "도장" 라벨의 중앙값에
+    # 교환 부품비가 들어간다. 사례 하나는 가장 무거운 실제 공정으로 하나의 가격
+    # 그룹에만 귀속하고, 가장 많은 그룹의 사례만 대표 금액으로 사용한다.
+    representative_method, priced_case_costs = _select_pricing_group(case_costs)
+    if len(priced_case_costs) < config.MIN_CASE_COUNT:
+        return UnresolvedPart(part_code, damage_type, "INSUFFICIENT_CASES")
+
+    totals = [cost.total for cost in priced_case_costs]
     p25, median, p75 = _percentiles(totals)
-    ref_case_count = len(case_costs)
+    ref_case_count = len(priced_case_costs)
 
     all_methods: set[str] = set()
     for cost in case_costs:
         all_methods |= cost.methods
     candidates = [method for method in REPAIR_METHOD_PRIORITY if method in all_methods]
-    representative_method = _representative_method(case_costs, candidates)
-    part_cost, labor_cost, paint_material_cost = _median_case_components(case_costs, median)
+    part_cost, labor_cost, paint_material_cost = _median_case_components(priced_case_costs, median)
 
     return {
         "partCode": part_code,
@@ -422,7 +428,7 @@ def _resolve_item(
         "itemTotal": median,
         "detectionIds": part.get("detectionIds", []),
         "refCaseCount": ref_case_count,
-        "referencedCaseIds": [cost.case_id for cost in case_costs],
+        "referencedCaseIds": [cost.case_id for cost in priced_case_costs],
         "costDistribution": {"p25": p25, "median": median, "p75": p75},
         "fallbackStage": part.get("fallbackStage"),
         "confidenceGrade": _item_confidence_grade(ref_case_count, part.get("confidence")),
@@ -567,23 +573,41 @@ def _is_included_row(row: CostCaseRow) -> bool:
     return True
 
 
-def _representative_method(case_costs: list[_CaseCost], candidates: list[str]) -> str:
-    """Choose the label from the same case sample used for the cost median.
+def _select_pricing_group(case_costs: list[_CaseCost]) -> tuple[str, list[_CaseCost]]:
+    """Choose one mutually exclusive repair family and its price sample.
 
-    A case may legitimately contain multiple work stages (for example sheet metal
-    followed by coating), so each method is counted at most once per case. The
-    previous implementation selected the first method present in the global union,
-    which made a single sheet-metal case label a mostly-coating sample as sheet
-    metal. Priority is retained only as a deterministic tie-breaker.
+    A coating pass may accompany either panel repair or part replacement. Those
+    are not interchangeable prices: the latter legitimately carries a part cost.
+    Cases are therefore assigned to exactly one family, with the repair sequence's
+    heaviest stage deciding the group: exchange > sheet metal > coating > repair.
+    The most frequent group supplies both the displayed label and every cost field;
+    priority is only a deterministic tie-breaker.
     """
-    method_case_counts = {
-        method: sum(method in cost.methods for cost in case_costs)
-        for method in candidates
-    }
-    return max(
+    costs_by_method: dict[str, list[_CaseCost]] = defaultdict(list)
+    for cost in case_costs:
+        costs_by_method[_pricing_method(cost)].append(cost)
+
+    candidates = [method for method in REPAIR_METHOD_PRIORITY if method in costs_by_method]
+    representative = max(
         candidates,
-        key=lambda method: (method_case_counts[method], -REPAIR_METHOD_PRIORITY.index(method)),
+        key=lambda method: (
+            len(costs_by_method[method]),
+            -REPAIR_METHOD_PRIORITY.index(method),
+        ),
     )
+    return representative, costs_by_method[representative]
+
+
+def _pricing_method(cost: _CaseCost) -> str:
+    """Map a case's work stages to its mutually exclusive price family."""
+    if "exchange" in cost.methods:
+        return "exchange"
+    if "sheet_metal" in cost.methods:
+        return "sheet_metal"
+    # 도장 전의 일반 REPAIR는 범퍼 표면 복원·연마 등 도장 공정의 준비 단계다.
+    if "coating" in cost.methods:
+        return "coating"
+    return "repair"
 
 
 def _median_case_components(case_costs: list[_CaseCost], median_total: int) -> tuple[int, int, int]:

@@ -86,12 +86,12 @@ def test_happy_path_matches_document_example_shape():
 
 
 def test_cost_breakdown_comes_from_the_median_total_case_not_independent_medians():
-    # 각 구성 열의 중앙값은 모두 0이지만, 사례 총액의 중앙값은 case 2의 200원이다.
+    # 독립 성분 중앙값은 부품 100원·공임 0원인데, 사례 총액의 중앙값은 case 2의 200원이다.
     # 리포트 표는 각 열 중앙값을 섞지 않고 그 중앙 사례의 구성값을 보여야 합계가 맞는다.
     repository = InMemoryCostCaseRepository([
         _row(1, "PART_A", "WORK", work_code="REPAIR", part_cost=100),
-        _row(2, "PART_A", "WORK", work_code="COATING", paint_material_cost=200),
-        _row(3, "PART_A", "WORK", work_code="SHEET_METAL", labor_cost=300),
+        _row(2, "PART_A", "WORK", work_code="REPAIR", labor_cost=200),
+        _row(3, "PART_A", "WORK", work_code="REPAIR", part_cost=300),
     ])
     service = EstimateService(repository)
 
@@ -101,8 +101,8 @@ def test_cost_breakdown_comes_from_the_median_total_case_not_independent_medians
 
     assert item["itemTotal"] == 200
     assert item["partCost"] is None
-    assert item["laborCost"] is None
-    assert item["paintMaterialCost"] == 200
+    assert item["laborCost"] == 200
+    assert item["paintMaterialCost"] is None
     assert sum(value or 0 for value in (
         item["partCost"], item["laborCost"], item["paintMaterialCost"],
     )) == item["itemTotal"]
@@ -114,8 +114,8 @@ def test_even_case_breakdown_averages_the_two_central_cases_and_reconciles_round
     repository = InMemoryCostCaseRepository([
         _row(1, "PART_A", "WORK", work_code="REPAIR", part_cost=1),
         _row(2, "PART_A", "WORK", work_code="REPAIR", part_cost=101),
-        _row(3, "PART_A", "WORK", work_code="SHEET_METAL", labor_cost=201),
-        _row(4, "PART_A", "WORK", work_code="SHEET_METAL", labor_cost=401),
+        _row(3, "PART_A", "WORK", work_code="REPAIR", labor_cost=201),
+        _row(4, "PART_A", "WORK", work_code="REPAIR", labor_cost=401),
     ])
     service = EstimateService(repository)
 
@@ -290,8 +290,40 @@ def test_repair_method_priority_prefers_exchange_over_others_present():
         "mergedCandidates": ["exchange", "sheet_metal", "repair"],
         "uncoveredMethods": [],
     }
-    # case 1 total = 50000(exchange labor) + 200000(part_price) + 30000+20000(sheet_metal) = 300000
+    # case 1은 교환 그룹, case 2·3은 수리 그룹이라 대표 표본에는 수리 사례만 남는다.
+    assert item["refCaseCount"] == 2
+
+
+def test_coating_group_excludes_exchange_cases_and_their_part_cost():
+    # 도장 전의 일반 수리는 도장 그룹으로 함께 산정한다. 교환+도장은 부품비가
+    # 있더라도 별도 교환 그룹이므로, 도장이 다수인 견적의 상세 비용에 섞이면 안 된다.
+    rows = [
+        _row(1, "PART_A", "WORK", work_code="COATING", paint_material_cost=40, labor_cost=60),
+        _row(1, "PART_A", "WORK", work_code="REPAIR", labor_cost=20),
+        _row(2, "PART_A", "WORK", work_code="COATING", paint_material_cost=50, labor_cost=70),
+        _row(2, "PART_A", "WORK", work_code="REPAIR", labor_cost=20),
+        _row(3, "PART_A", "WORK", work_code="COATING", paint_material_cost=60, labor_cost=80),
+        _row(4, "PART_A", "WORK", work_code="EXCHANGE", labor_cost=40),
+        _row(4, "PART_A", "WORK", work_code="COATING", paint_material_cost=50, labor_cost=20),
+        _row(4, "PART_A", "PART_PRICE", part_cost=1_000),
+        _row(5, "PART_A", "WORK", work_code="EXCHANGE", labor_cost=40),
+        _row(5, "PART_A", "WORK", work_code="COATING", paint_material_cost=50, labor_cost=20),
+        _row(5, "PART_A", "PART_PRICE", part_cost=1_100),
+    ]
+    service = EstimateService(InMemoryCostCaseRepository(rows))
+
+    item = service.calculate(_request([_part(
+        part_code="PART_A", referenced_case_ids=[1, 2, 3, 4, 5],
+    )]))["items"][0]
+
+    assert item["repairMethod"] == "coating"
     assert item["refCaseCount"] == 3
+    assert item["referencedCaseIds"] == [1, 2, 3]
+    assert item["partCost"] is None
+    assert item["itemTotal"] == 140
+    assert sum(value or 0 for value in (
+        item["partCost"], item["laborCost"], item["paintMaterialCost"],
+    )) == item["itemTotal"]
 
 
 def test_repair_method_uses_case_frequency_not_work_row_count_or_priority_union():
