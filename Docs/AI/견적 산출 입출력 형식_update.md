@@ -203,13 +203,16 @@ REPAIR       → repair
 | `refCaseTotal` | 전체 항목에서 사용한 고유 참조 사례 수 |
 | `costDistribution` | 참조 사례별 부품 비용 합계의 P25·중앙값·P75 |
 | `itemTotal` | 사례별 부품 비용 합계 분포의 중앙값 |
-| `partCost` | 사례별 부품비의 중앙값. 없으면 `null` |
-| `laborCost` | 사례별 공임의 중앙값 |
-| `paintMaterialCost` | 사례별 도장 재료비의 중앙값. 없으면 `null` |
+| `partCost` | `itemTotal` 중앙값을 구성하는 부품비. 없으면 `null` |
+| `laborCost` | `itemTotal` 중앙값을 구성하는 공임. 없으면 `null` |
+| `paintMaterialCost` | `itemTotal` 중앙값을 구성하는 도장 재료비. 없으면 `null` |
 | `mergedDamageTypes` | 이 항목 하나로 합쳐진 손상 유형 목록. **합쳤을 때만 보낸다** — 이 필드가 있으면 합친 항목이고, 합치지 않은 항목에는 아예 없다 |
 | `unresolvedParts` | 비용 산정에 실패한 부품 목록. 부분 견적이면 `items[]`와 함께 반환 |
 
-`itemTotal`은 사례별 총액의 중앙값이고 각 비용 성분의 중앙값 합과 다를 수 있다.
+`itemTotal`은 사례별 총액의 중앙값이다. 비용 성분은 각 열을 독립적으로 중앙값 내지
+않고, 이 총액 중앙값을 구성하는 사례의 값을 사용한다. 표본 수가 홀수면 총액 정렬 후
+가운데 사례 하나를 쓰고, 짝수면 가운데 두 사례의 성분별 평균을 원 단위로 보정한다.
+따라서 `partCost + laborCost + paintMaterialCost`(null은 0)는 언제나 `itemTotal`과 같다.
 리포트에서는 `itemTotal`을 대표 금액으로 사용한다.
 
 여러 부품이 있을 때 `totals.min`·`totals.median`·`totals.max`는 각 항목의 P25·중앙값·P75를 각각 합산한다.

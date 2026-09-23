@@ -85,6 +85,53 @@ def test_happy_path_matches_document_example_shape():
     assert result["refCaseTotal"] == 3
 
 
+def test_cost_breakdown_comes_from_the_median_total_case_not_independent_medians():
+    # 각 구성 열의 중앙값은 모두 0이지만, 사례 총액의 중앙값은 case 2의 200원이다.
+    # 리포트 표는 각 열 중앙값을 섞지 않고 그 중앙 사례의 구성값을 보여야 합계가 맞는다.
+    repository = InMemoryCostCaseRepository([
+        _row(1, "PART_A", "WORK", work_code="REPAIR", part_cost=100),
+        _row(2, "PART_A", "WORK", work_code="COATING", paint_material_cost=200),
+        _row(3, "PART_A", "WORK", work_code="SHEET_METAL", labor_cost=300),
+    ])
+    service = EstimateService(repository)
+
+    item = service.calculate(_request([_part(
+        part_code="PART_A", referenced_case_ids=[1, 2, 3],
+    )]))["items"][0]
+
+    assert item["itemTotal"] == 200
+    assert item["partCost"] is None
+    assert item["laborCost"] is None
+    assert item["paintMaterialCost"] == 200
+    assert sum(value or 0 for value in (
+        item["partCost"], item["laborCost"], item["paintMaterialCost"],
+    )) == item["itemTotal"]
+
+
+def test_even_case_breakdown_averages_the_two_central_cases_and_reconciles_rounding():
+    # 총액 중앙값은 case 2(101)와 case 3(201)의 평균 151원이다. 구성도 같은 두
+    # 사례에서 평균을 내되, 정수 원 단위에서 합계가 중앙값과 같게 보정한다.
+    repository = InMemoryCostCaseRepository([
+        _row(1, "PART_A", "WORK", work_code="REPAIR", part_cost=1),
+        _row(2, "PART_A", "WORK", work_code="REPAIR", part_cost=101),
+        _row(3, "PART_A", "WORK", work_code="SHEET_METAL", labor_cost=201),
+        _row(4, "PART_A", "WORK", work_code="SHEET_METAL", labor_cost=401),
+    ])
+    service = EstimateService(repository)
+
+    item = service.calculate(_request([_part(
+        part_code="PART_A", referenced_case_ids=[1, 2, 3, 4],
+    )]))["items"][0]
+
+    assert item["itemTotal"] == 151
+    assert item["partCost"] == 51
+    assert item["laborCost"] == 100
+    assert item["paintMaterialCost"] is None
+    assert sum(value or 0 for value in (
+        item["partCost"], item["laborCost"], item["paintMaterialCost"],
+    )) == item["itemTotal"]
+
+
 def test_part_not_resolved_when_everything_is_vector_only():
     repository = InMemoryCostCaseRepository([])
     service = EstimateService(repository)
@@ -211,8 +258,13 @@ def test_mixed_repair_methods_in_one_case_are_summed_not_majority_voted():
         "mergedCandidates": ["sheet_metal", "coating"],
         "uncoveredMethods": [],
     }
-    assert item["laborCost"] == round(statistics.median([80000, 50000, 50000]))
-    assert item["paintMaterialCost"] == round(statistics.median([60000, 0, 0]))
+    # 총액 중앙값 170000원을 만드는 case 3의 구성값을 그대로 쓴다.
+    assert item["partCost"] == 120000
+    assert item["laborCost"] == 50000
+    assert item["paintMaterialCost"] is None
+    assert sum(value or 0 for value in (
+        item["partCost"], item["laborCost"], item["paintMaterialCost"],
+    )) == item["itemTotal"]
 
 
 def test_repair_method_priority_prefers_exchange_over_others_present():

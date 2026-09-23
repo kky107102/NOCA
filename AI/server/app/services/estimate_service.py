@@ -405,6 +405,7 @@ def _resolve_item(
         all_methods |= cost.methods
     candidates = [method for method in REPAIR_METHOD_PRIORITY if method in all_methods]
     representative_method = _representative_method(case_costs, candidates)
+    part_cost, labor_cost, paint_material_cost = _median_case_components(case_costs, median)
 
     return {
         "partCode": part_code,
@@ -412,9 +413,12 @@ def _resolve_item(
         "confidence": part.get("confidence"),
         "repairMethod": representative_method,
         "repairMethodReason": {"candidates": candidates},
-        "partCost": _median_or_none([cost.part_cost for cost in case_costs]),
-        "laborCost": _median_or_none([cost.labor_cost for cost in case_costs]),
-        "paintMaterialCost": _median_or_none([cost.paint_material_cost for cost in case_costs]),
+        # 구성 금액은 각 열의 중앙값이 아니다. 그 방식이면 세 열이 서로 다른
+        # 사례를 가리켜 표에서 합산한 금액이 itemTotal 과 달라진다. 총액 중앙값을
+        # 만드는 사례(짝수 표본이면 중앙 두 사례의 구성 평균)를 그대로 쓴다.
+        "partCost": _zero_as_none(part_cost),
+        "laborCost": _zero_as_none(labor_cost),
+        "paintMaterialCost": _zero_as_none(paint_material_cost),
         "itemTotal": median,
         "detectionIds": part.get("detectionIds", []),
         "refCaseCount": ref_case_count,
@@ -582,6 +586,43 @@ def _representative_method(case_costs: list[_CaseCost], candidates: list[str]) -
     )
 
 
+def _median_case_components(case_costs: list[_CaseCost], median_total: int) -> tuple[int, int, int]:
+    """Return a cost breakdown that reconciles exactly to ``median_total``.
+
+    ``itemTotal`` is the median of whole case totals, not the sum of three
+    independent component medians. For an odd sample, the middle case therefore
+    supplies the displayed part/labor/paint values. For an even sample, the
+    central two cases define the statistical median; component averages preserve
+    that meaning. Integer won rounding is reconciled deterministically so the
+    three displayed values always add up to the already-published total.
+    """
+    ordered = sorted(case_costs, key=lambda cost: (cost.total, cost.case_id))
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        selected = ordered[middle]
+        return selected.part_cost, selected.labor_cost, selected.paint_material_cost
+
+    lower, upper = ordered[middle - 1], ordered[middle]
+    component_pairs = (
+        (lower.part_cost, upper.part_cost),
+        (lower.labor_cost, upper.labor_cost),
+        (lower.paint_material_cost, upper.paint_material_cost),
+    )
+    components = [(low + high) // 2 for low, high in component_pairs]
+    remainder = median_total - sum(components)
+
+    # Each average can have only a 0.5 won remainder. Give any necessary won to
+    # those components first, with a stable part -> labor -> paint tie-breaker.
+    half_indices = [
+        index for index, (low, high) in enumerate(component_pairs)
+        if (low + high) % 2
+    ]
+    for index in half_indices[:remainder]:
+        components[index] += 1
+
+    return components[0], components[1], components[2]
+
+
 def _aggregate_case(case_id: int, part_code: str, rows: list[CostCaseRow]) -> _CaseCost | None:
     """Sum every included WORK/PART_PRICE row for this case+part into ONE total,
     regardless of repairMethod. A part's repair is often multiple real stages on
@@ -656,10 +697,10 @@ def _aggregate_case(case_id: int, part_code: str, rows: list[CostCaseRow]) -> _C
     return _CaseCost(case_id, frozenset(methods), part_cost, labor_cost, paint_material_cost)
 
 
-def _median_or_none(values: list[int]) -> int | None:
-    if not values or all(value == 0 for value in values):
+def _zero_as_none(value: int) -> int | None:
+    if value == 0:
         return None
-    return round(statistics.median(values))
+    return value
 
 
 def _percentiles(values: list[int]) -> tuple[int, int, int]:
